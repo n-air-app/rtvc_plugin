@@ -669,27 +669,44 @@ namespace {
 			}
 			OBS_INFO("uBufferSizeIn: %u", uBufferSizeIn);
 
-			std::uint64_t total_frames = 0; ///< これまでの累積フレーム数
 			std::uint32_t remainings = 0; ///< ブロックに満たない余っているサンプル数
 
-			HANDLE events[] = { hEvtAudioCaptureSamplesReady_, hEvtShutdown_ };
+			HANDLE events[] = { hEvtShutdown_, hEvtAudioCaptureSamplesReady_ };
+			DWORD timeout = INFINITE;
 			for (;;) {
-				DWORD const result = ::WaitForMultipleObjects(static_cast<DWORD>(std::size(events)), events, FALSE, INFINITE);
-				if (result == WAIT_OBJECT_0 + 1) {
-					break;
+				DWORD const result = ::WaitForMultipleObjects(static_cast<DWORD>(std::size(events)), events, FALSE, timeout);
+				if (result == WAIT_OBJECT_0) {
+					return S_OK;
+				}
+				if (result == WAIT_FAILED) {
+					return HRESULT_FROM_WIN32(::GetLastError());
 				}
 
+				UINT32 packet_frames = 0;
+				if FAILED(hr = pCaptureClient_->GetNextPacketSize(&packet_frames)) {
+					return hr;
+				}
+				if (!packet_frames) {
+					timeout = INFINITE;
+					continue;
+				}
+				// キューを読み切るまでは、新しい通知を待たずに次のパケットへ進む。
+				timeout = 0;
+
 				float* pDataIn = nullptr;
-				UINT32 uNumFrameToRead = 0; // shared mode での GetNextPacketSize と一致する。
+				UINT32 uNumFrameToRead = 0;
 				DWORD dwFlags = 0;
 				if FAILED(hr = pCaptureClient_->GetBuffer(reinterpret_cast<BYTE**>(&pDataIn), &uNumFrameToRead, &dwFlags, nullptr, nullptr)) {
 					return hr;
+				}
+				if (hr == AUDCLNT_S_BUFFER_EMPTY) {
+					timeout = INFINITE;
+					continue;
 				}
 
 				std::uint32_t const frames = remainings + uNumFrameToRead;
 				std::uint32_t const block_count = frames / BLOCK_SIZE;
 				std::uint32_t const block_frames = static_cast<uint32_t>(block_count * BLOCK_SIZE);
-				std::uint64_t const timestamp = audio_frames_to_ns(SAMPLE_RATE, total_frames * BLOCK_SIZE);
 
 				// ブロックに切り分ける (あまりは保存しておく)
 				if (dwFlags & AUDCLNT_BUFFERFLAGS_SILENT) {
@@ -758,7 +775,7 @@ namespace {
 						};
 						constexpr int const num_params = static_cast<int>(std::size(params));
 						float* out = buffer1_.get();
-						for (std::uint32_t i = 0; i < block_count; ++i, out += BLOCK_SIZE, ++total_frames) {
+						for (std::uint32_t i = 0; i < block_count; ++i, out += BLOCK_SIZE) {
 							rtvc_process(num_params, params, out, out);
 						}
 					}
@@ -770,13 +787,11 @@ namespace {
 						data.speakers = SPEAKERS_MONO;
 						data.format = AUDIO_FORMAT_FLOAT;
 						data.samples_per_sec = SAMPLE_RATE;
-						data.timestamp = os_gettime_ns(); // timestamp;
+						data.timestamp = os_gettime_ns();
 						obs_source_output_audio(context_, &data);
 					}
 				}
 			}
-
-			return hr;
 		}
 
 	public:
@@ -893,6 +908,7 @@ namespace {
 					OBSAudioSource* _this = reinterpret_cast<OBSAudioSource*>(instance);
 					if (_this) {
 						if FAILED(hr = _this->Process()) {
+							OBS_ERROR("Unable to process captured audio (0x%08lx)", static_cast<unsigned long>(hr));
 							return hr;
 						}
 					}

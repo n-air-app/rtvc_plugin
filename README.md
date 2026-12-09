@@ -2,6 +2,8 @@
 
 vvfx ライブラリーを N Air のソース入力としてプラグインするための実装です。
 
+音声入力は WASAPI の通知ごとに、溜まっているパケットをすべて読み取ります。
+
 [obs-plugintemplate](https://github.com/obsproject/obs-plugintemplate) を参考に実装され、`thirdparty` 以下にはビルドに必要な生成物が同梱されています。
 
 ## 実行環境
